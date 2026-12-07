@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bikeshed-generate-line"
+version = "0.1.0"
+description = "Line generator CLI and built-in hash generators"
+dependencies = ["pyyaml"]
+
+[tool.setuptools]
+py-modules = []
+script-files = ["generate-line"]

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 || "$1" == "-h" || "$1" == "--help" ]]; then
+  echo "Usage: $(basename "$0") <flake-installable>" >&2
+  exit "$([[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && echo 0 || echo 1)"
+fi
+
+installable="$1"
+if [[ "$installable" == *"#"* ]]; then
+  flake_ref="${installable%%#*}"
+  attr_path="${installable#*#}"
+else
+  flake_ref="$installable"
+  attr_path=""
+fi
+
+if [[ -z "$flake_ref" ]]; then
+  flake_ref="."
+fi
+
+if [[ "$flake_ref" == "." || "$flake_ref" == ./* || "$flake_ref" == ../* || "$flake_ref" == /* ]]; then
+  flake_ref="$(realpath "$flake_ref")"
+fi
+
+read -r -d '' nix_expr <<'EOF' || true
+{ flakeRef, attrStr }:
+let
+  flake = builtins.getFlake flakeRef;
+  sys = builtins.currentSystem;
+  parts = builtins.filter (p: builtins.isString p && p != "") (builtins.split "\\." attrStr);
+  hasPath = set: path:
+    if path == [] then true
+    else
+      let head = builtins.head path; tail = builtins.tail path;
+      in builtins.isAttrs set && builtins.hasAttr head set && hasPath set.${head} tail;
+  getPath = set: path:
+    builtins.foldl' (acc: k: acc.${k}) set path;
+  drv =
+    if attrStr == "" then
+      (flake.packages.${sys}.default or flake.defaultPackage.${sys})
+    else if hasPath (flake.packages.${sys} or {}) parts then
+      getPath flake.packages.${sys} parts
+    else if hasPath (flake.legacyPackages.${sys} or {}) parts then
+      getPath flake.legacyPackages.${sys} parts
+    else if hasPath flake parts then
+      getPath flake parts
+    else
+      throw "Attribute '${attrStr}' not found in flake '${flakeRef}' for system '${sys}'";
+in
+  drv.overrideAttrs (_: {
+    outputHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    outputHashAlgo = "sha256";
+  })
+EOF
+
+# Pass dummy hash in memory so cached FOD store paths do not hide input changes.
+build_output="$(
+  nix build --no-link --impure \
+    --extra-experimental-features "nix-command flakes" \
+    --expr "$nix_expr" \
+    --argstr flakeRef "$flake_ref" \
+    --argstr attrStr "$attr_path" 2>&1 || true
+)"
+
+new_hash="$(printf '%s\n' "$build_output" | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' | head -n1 | awk '{print $2}' || true)"
+
+if [[ -z "$new_hash" ]]; then
+  printf '%s\n' "$build_output" >&2
+  exit 1
+fi
+
+printf '%s\n' "$new_hash"

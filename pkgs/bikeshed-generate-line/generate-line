@@ -1,0 +1,572 @@
+#!/usr/bin/env python3
+"""Check or update generated lines in files based on above-line +generated comments."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Matches comment-only lines containing +generated with optional -P/--pattern and command.
+DIRECTIVE_RE = re.compile(r"^\s*(?:#|//|--)\s*\+generated(?:\s+(.*))?$")
+
+# Matches any single-line comment we recognize.
+COMMENT_LINE_RE = re.compile(r"^\s*(?:#|//|--)")
+
+# Built-in YAML key-value line matcher (with optional trailing # comment).
+YAML_KV_RE = re.compile(
+    r"^(?P<prefix>\s*(?:-[ \t]+)?(?:\"[^\"]+\"|'[^']+'|[\w.\-/]+):[ \t]*)"
+    r"(?:"
+    r'"(?P<dquote>(?:[^"\\]|\\.)*)"'
+    r"|'(?P<squote>(?:[^']|'')*)'"
+    r"|(?P<unquoted>[^#\s][^#]*?)"
+    r")?"
+    r"(?P<trailing>[ \t]*(?:#.*)?)$"
+)
+
+# Built-in JSON / JSONC key-value line matcher (with optional trailing comma and comment).
+JSON_KV_RE = re.compile(
+    r'^(?P<prefix>[ \t]*"(?:[^"\\]|\\.)*"[ \t]*:[ \t]*)'
+    r"(?:"
+    r'"(?P<dquote>(?:[^"\\]|\\.)*)"'
+    r"|(?P<unquoted>-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)"
+    r")"
+    r"(?P<trailing>[ \t]*,?[ \t]*(?:(?://|#).*)?)$"
+)
+
+# Built-in Nix attrset key-value line matcher (with optional trailing # comment).
+NIX_KV_RE = re.compile(
+    r"^(?P<prefix>[ \t]*"
+    r'(?:[A-Za-z_][A-Za-z0-9_\'-]*|"[^"\\]*(?:\\.[^"\\]*)*")'
+    r'(?:[ \t]*\.[ \t]*(?:[A-Za-z_][A-Za-z0-9_\'-]*|"[^"\\]*(?:\\.[^"\\]*)*"))*'
+    r"[ \t]*=[ \t]*)"
+    r"(?:"
+    r'"(?P<dquote>(?:[^"\\]|\\.)*)"'
+    r"|''(?P<indented>(?:[^']|'(?!'))*)''"
+    r"|(?P<unquoted>[^;#\s][^;#]*?)"
+    r")"
+    r"(?P<trailing>[ \t]*;[ \t]*(?:#.*)?)$"
+)
+
+EXT_PATTERN_MAP = {
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".json": "json",
+    ".jsonc": "json",
+    ".json5": "json",
+    ".nix": "nix",
+}
+
+JSON_LITERAL_RE = re.compile(
+    r"^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$|^true$|^false$|^null$"
+)
+NIX_BARE_LITERAL_RE = re.compile(
+    r"^-?(?:\d+(?:\.\d+)?)$|^true$|^false$|^null$|^[A-Za-z_][A-Za-z0-9_\'-]*(?:\.[A-Za-z_][A-Za-z0-9_\'-]*)*$"
+)
+YAML_NEEDS_QUOTES_RE = re.compile(r'[\s:#?|\->&*!%@`\'"]')
+
+SKIP_DIRS = {".git", ".devenv", "__pycache__", "node_modules"}
+
+
+def find_repo_root() -> Path:
+    """Return the git repository root or current working directory."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return Path(res.stdout.strip())
+    except Exception:
+        return Path.cwd()
+
+
+def normalize_path(path: Path) -> Path:
+    """Return path relative to cwd when possible."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(Path.cwd())
+    except ValueError:
+        return resolved
+
+
+def _read_directive_token(s: str, pos: int) -> tuple[str, int]:
+    """Read one directive token (supporting single/double quotes) starting at pos."""
+    n = len(s)
+    buf: list[str] = []
+    while pos < n and not s[pos].isspace():
+        ch = s[pos]
+        if ch in ('"', "'"):
+            quote = ch
+            pos += 1
+            while pos < n:
+                c = s[pos]
+                if quote == '"' and c == "\\" and pos + 1 < n:
+                    nxt = s[pos + 1]
+                    if nxt in ('"', "\\"):
+                        buf.append(nxt)
+                    else:
+                        buf.append("\\")
+                        buf.append(nxt)
+                    pos += 2
+                elif c == quote:
+                    pos += 1
+                    break
+                else:
+                    buf.append(c)
+                    pos += 1
+            else:
+                raise ValueError("Unterminated quote in directive option")
+        else:
+            buf.append(ch)
+            pos += 1
+    return "".join(buf), pos
+
+
+def parse_directive_args(raw_args: str | None) -> tuple[str | None, str]:
+    """Parse optional -P/--pattern flag and return (pattern_spec, shell_command)."""
+    if not raw_args or not raw_args.strip():
+        raise ValueError("Directive has no command")
+
+    s = raw_args.strip()
+    n = len(s)
+    pos = 0
+    pattern_spec: str | None = None
+
+    while pos < n:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        if pos >= n or s[pos] != "-":
+            break
+
+        tok, next_pos = _read_directive_token(s, pos)
+        if tok == "--":
+            pos = next_pos
+            break
+        if tok in ("-P", "--pattern"):
+            pos = next_pos
+            while pos < n and s[pos].isspace():
+                pos += 1
+            if pos >= n:
+                raise ValueError(f"Missing value for {tok}")
+            pattern_spec, pos = _read_directive_token(s, pos)
+        elif tok.startswith("-P="):
+            pattern_spec = tok[3:]
+            pos = next_pos
+        elif tok.startswith("--pattern="):
+            pattern_spec = tok[10:]
+            pos = next_pos
+        elif tok.startswith("-P") and len(tok) > 2:
+            pattern_spec = tok[2:]
+            pos = next_pos
+        else:
+            raise ValueError(f"Unknown directive option '{tok}'")
+
+    cmd = s[pos:].strip()
+    if not cmd:
+        raise ValueError("Directive has no command")
+    return pattern_spec, cmd
+
+
+def resolve_command(cmd: str) -> str:
+    """If cmd starts with a simple basename <name>, prefer generate-line-<name> on PATH."""
+    parts = cmd.lstrip().split(None, 1)
+    if not parts:
+        return cmd
+    head = parts[0]
+    tail = f" {parts[1]}" if len(parts) > 1 else ""
+    if not head.startswith("generate-line-") and re.fullmatch(r"[A-Za-z0-9._-]+", head):
+        resolved = shutil.which(f"generate-line-{head}")
+        if resolved:
+            return f"{shlex.quote(resolved)}{tail}"
+    return cmd
+
+
+def evaluate_command(cmd: str, repo_root: Path) -> str:
+    """Execute the generator command in repo_root and return stripped stdout."""
+    resolved_cmd = resolve_command(cmd)
+    res = subprocess.run(
+        resolved_cmd,
+        shell=True,
+        capture_output=True,
+        text=True,
+        cwd=repo_root,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"Command failed with exit code {res.returncode}:\n"
+            f"  Command: {resolved_cmd}\n"
+            f"  Stderr: {res.stderr.strip()}\n"
+            f"  Stdout: {res.stdout.strip()}"
+        )
+    return res.stdout.strip()
+
+
+def _unescape_nix_dquote(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        if raw[i] == "\\" and i + 1 < len(raw):
+            nxt = raw[i + 1]
+            escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "$": "$"}
+            out.append(escapes.get(nxt, nxt))
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    return "".join(out)
+
+
+def _escape_nix_dquote(val: str) -> str:
+    return (
+        val.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+        .replace("${", "\\${")
+    )
+
+
+def _format_yaml_value(computed_val: str, quote_style: str | None) -> str:
+    if quote_style == '"':
+        escaped = computed_val.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    if quote_style == "'":
+        escaped = computed_val.replace("'", "''")
+        return f"'{escaped}'"
+    if not computed_val or YAML_NEEDS_QUOTES_RE.search(computed_val):
+        escaped = computed_val.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return computed_val
+
+
+def _replace_yaml(line: str, computed_val: str) -> tuple[str, str]:
+    m = YAML_KV_RE.match(line)
+    if not m:
+        raise ValueError(f"Could not parse YAML key-value pair on line: '{line}'")
+
+    dquote = m.group("dquote")
+    squote = m.group("squote")
+    unquoted = m.group("unquoted")
+
+    if dquote is not None:
+        curr_val = dquote.replace('\\"', '"').replace("\\\\", "\\")
+        quote_style: str | None = '"'
+    elif squote is not None:
+        curr_val = squote.replace("''", "'")
+        quote_style = "'"
+    else:
+        curr_val = unquoted if unquoted is not None else ""
+        quote_style = None
+
+    if curr_val == computed_val:
+        return curr_val, line
+
+    if quote_style is None and "\n" in computed_val:
+        raise ValueError("Command output contains newlines; cannot replace unquoted YAML line")
+
+    new_val_str = _format_yaml_value(computed_val, quote_style)
+    return curr_val, f"{m.group('prefix')}{new_val_str}{m.group('trailing')}"
+
+
+def _replace_json(line: str, computed_val: str) -> tuple[str, str]:
+    m = JSON_KV_RE.match(line)
+    if not m:
+        raise ValueError(f"Could not parse JSON key-value pair on line: '{line}'")
+
+    dquote = m.group("dquote")
+    unquoted = m.group("unquoted")
+
+    if dquote is not None:
+        curr_val = json.loads(f'"{dquote}"')
+        quoted = True
+    else:
+        curr_val = unquoted
+        quoted = False
+
+    if curr_val == computed_val:
+        return curr_val, line
+
+    if quoted or not JSON_LITERAL_RE.fullmatch(computed_val):
+        new_val_str = json.dumps(computed_val)
+    else:
+        new_val_str = computed_val
+
+    return curr_val, f"{m.group('prefix')}{new_val_str}{m.group('trailing')}"
+
+
+def _replace_nix(line: str, computed_val: str) -> tuple[str, str]:
+    m = NIX_KV_RE.match(line)
+    if not m:
+        raise ValueError(f"Could not parse Nix attrset key-value pair on line: '{line}'")
+
+    dquote = m.group("dquote")
+    indented = m.group("indented")
+    unquoted = m.group("unquoted")
+
+    if dquote is not None:
+        curr_val = _unescape_nix_dquote(dquote)
+        style = '"'
+    elif indented is not None:
+        curr_val = indented.replace("'''", "''").replace("''${", "${")
+        style = "''"
+    else:
+        curr_val = unquoted
+        style = ""
+
+    if curr_val == computed_val:
+        return curr_val, line
+
+    if style == '"':
+        new_val_str = f'"{_escape_nix_dquote(computed_val)}"'
+    elif style == "''":
+        escaped = computed_val.replace("''", "'''").replace("${", "''${")
+        new_val_str = f"''{escaped}''"
+    elif NIX_BARE_LITERAL_RE.fullmatch(computed_val):
+        new_val_str = computed_val
+    else:
+        new_val_str = f'"{_escape_nix_dquote(computed_val)}"'
+
+    return curr_val, f"{m.group('prefix')}{new_val_str}{m.group('trailing')}"
+
+
+BUILTIN_REPLACERS = {
+    "yaml": _replace_yaml,
+    "json": _replace_json,
+    "nix": _replace_nix,
+}
+
+
+def resolve_replacer(pattern_spec: str | None, filepath: Path):
+    """Return a callable (line, computed_val) -> (curr_val, new_line) or raise ValueError."""
+    if pattern_spec is None:
+        guessed = EXT_PATTERN_MAP.get(filepath.suffix.lower())
+        if not guessed:
+            ext = filepath.suffix or "<none>"
+            raise ValueError(
+                f"Cannot guess pattern from file extension '{ext}'; specify -P/--pattern"
+            )
+        return BUILTIN_REPLACERS[guessed]
+
+    if pattern_spec in BUILTIN_REPLACERS:
+        return BUILTIN_REPLACERS[pattern_spec]
+
+    if pattern_spec.startswith("re:"):
+        regex_src = pattern_spec[3:]
+        if not regex_src:
+            raise ValueError("Empty regex pattern in 're:'")
+        try:
+            compiled = re.compile(regex_src)
+        except re.error as exc:
+            raise ValueError(f"Invalid regex pattern '{regex_src}': {exc}") from exc
+        if compiled.groups < 1:
+            raise ValueError(
+                f"Regex pattern '{regex_src}' must contain at least one capture group"
+            )
+
+        def _replace_regex(line: str, computed_val: str) -> tuple[str, str]:
+            m = compiled.search(line)
+            if not m:
+                raise ValueError(
+                    f"Regex pattern '{regex_src}' did not match line: '{line}'"
+                )
+            start, end = m.span(1)
+            if start == -1:
+                raise ValueError(
+                    f"First capture group of '{regex_src}' did not participate in match on line: '{line}'"
+                )
+            curr_val = m.group(1)
+            if curr_val == computed_val:
+                return curr_val, line
+            if "\n" in computed_val:
+                raise ValueError("Command output contains newlines; cannot replace single line")
+            return curr_val, f"{line[:start]}{computed_val}{line[end:]}"
+
+        return _replace_regex
+
+    raise ValueError(
+        f"Unknown pattern '{pattern_spec}' (expected yaml, json, nix, or re:<regex>)"
+    )
+
+
+def find_target_line_index(lines: list[str], directive_idx: int) -> int | None:
+    """Find the first non-blank, non-comment line below directive_idx."""
+    j = directive_idx + 1
+    while j < len(lines):
+        raw = lines[j]
+        stripped = raw.strip()
+        if stripped:
+            if DIRECTIVE_RE.match(raw.rstrip("\r\n")):
+                return None
+            if not COMMENT_LINE_RE.match(raw):
+                return j
+        j += 1
+    return None
+
+
+def split_eol(raw_line: str) -> tuple[str, str]:
+    """Split a line into (body, line_ending)."""
+    if raw_line.endswith("\r\n"):
+        return raw_line[:-2], "\r\n"
+    if raw_line.endswith("\n"):
+        return raw_line[:-1], "\n"
+    return raw_line, ""
+
+
+def process_file(filepath: Path, repo_root: Path, fix_mode: bool, verbose: bool):
+    """Process all +generated directives in a single file."""
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except Exception as exc:
+        return False, [f"Error reading {filepath}: {exc}"], []
+
+    modified = False
+    errors: list[str] = []
+    changes: list[str] = []
+    new_lines = list(lines)
+
+    for i, line in enumerate(lines):
+        m = DIRECTIVE_RE.match(line.rstrip("\r\n"))
+        if not m:
+            continue
+
+        raw_args = m.group(1)
+        try:
+            pattern_spec, cmd = parse_directive_args(raw_args)
+            replacer = resolve_replacer(pattern_spec, filepath)
+        except ValueError as exc:
+            errors.append(f"{filepath}:{i + 1}: {exc}")
+            continue
+
+        target_idx = find_target_line_index(lines, i)
+        if target_idx is None:
+            errors.append(f"{filepath}:{i + 1}: Directive '+generated {raw_args or ''}' has no target line")
+            continue
+
+        try:
+            computed_val = evaluate_command(cmd, repo_root)
+        except Exception as exc:
+            errors.append(f"{filepath}:{target_idx + 1}: {exc}")
+            continue
+
+        target_body, eol = split_eol(new_lines[target_idx])
+        try:
+            curr_val, updated_body = replacer(target_body, computed_val)
+        except ValueError as exc:
+            errors.append(f"{filepath}:{target_idx + 1}: {exc}")
+            continue
+
+        if updated_body != target_body:
+            changes.append(
+                f"{filepath}:{target_idx + 1}: '{curr_val}' -> '{computed_val}' (cmd: {cmd})"
+            )
+            new_lines[target_idx] = f"{updated_body}{eol}"
+            modified = True
+        elif verbose:
+            print(f"OK {filepath}:{target_idx + 1}: '{curr_val}' matches command '{cmd}'")
+
+    if modified and fix_mode:
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.writelines(new_lines)
+
+    return modified, errors, changes
+
+
+def collect_target_files(paths: list[str]) -> list[Path]:
+    """Expand file and directory arguments into a sorted list of files."""
+    target_files: set[Path] = set()
+    for f in paths:
+        p = Path(f)
+        if p.is_dir():
+            for child in p.rglob("*"):
+                if any(part in SKIP_DIRS for part in child.parts):
+                    continue
+                if child.is_file():
+                    try:
+                        with open(child, "r", encoding="utf-8") as fh:
+                            fh.read(4096)
+                        target_files.add(normalize_path(child))
+                    except (UnicodeDecodeError, OSError):
+                        continue
+        elif p.is_file():
+            target_files.add(normalize_path(p))
+        else:
+            print(f"Warning: File not found: {f}", file=sys.stderr)
+    return sorted(target_files)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Check or autofix generated lines based on above-line '+generated' comments."
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Update out-of-sync generated lines in place.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check generated lines without modifying files (fails if out-of-sync).",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable verbose output.",
+    )
+    parser.add_argument(
+        "files",
+        nargs="+",
+        metavar="FILE",
+        help="Files or directories to process.",
+    )
+
+    args = parser.parse_args()
+    repo_root = find_repo_root()
+    fix_mode = args.fix or not args.check
+
+    target_files = collect_target_files(args.files)
+    all_errors: list[str] = []
+    all_changes: list[str] = []
+
+    for filepath in target_files:
+        _, errors, changes = process_file(filepath, repo_root, fix_mode, args.verbose)
+        all_errors.extend(errors)
+        all_changes.extend(changes)
+
+    if all_changes:
+        action = "Updated" if fix_mode else "Out-of-sync generated lines:"
+        print(f"--- {action} ---")
+        for ch in all_changes:
+            print(f"  {ch}")
+
+    if all_errors:
+        print("--- Errors processing generated lines ---", file=sys.stderr)
+        for err in all_errors:
+            print(f"  {err}", file=sys.stderr)
+        sys.exit(1)
+
+    if all_changes and not fix_mode:
+        sys.exit(1)
+
+    if all_changes and fix_mode:
+        print("Generated lines updated successfully.")
+        sys.exit(1)
+
+    if args.verbose and not all_changes and not all_errors:
+        print("All generated lines up to date.")
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+
+import yaml
+
+
+def compute_chart_hash(chart_dir: Path) -> str:
+    hasher = hashlib.sha1()
+
+    chart_file = chart_dir / "Chart.yaml"
+    if chart_file.is_file():
+        with open(chart_file, "r", encoding="utf-8") as f:
+            chart_data = yaml.safe_load(f) or {}
+        chart_data.pop("version", None)
+        chart_data.pop("appVersion", None)
+        if chart_data:
+            hasher.update(b"Chart.yaml\n")
+            serialized_chart = yaml.safe_dump(chart_data, sort_keys=True)
+            hasher.update(serialized_chart.encode("utf-8"))
+            hasher.update(b"\n")
+
+    files_to_hash = []
+
+    values_file = chart_dir / "values.yaml"
+    if values_file.is_file():
+        files_to_hash.append(values_file)
+
+    templates_dir = chart_dir / "templates"
+    if templates_dir.is_dir():
+        for p in templates_dir.rglob("*"):
+            if p.is_file():
+                files_to_hash.append(p)
+
+    files_to_hash.sort(key=lambda p: str(p.relative_to(chart_dir)))
+
+    for p in files_to_hash:
+        rel_path = str(p.relative_to(chart_dir))
+        hasher.update(rel_path.encode("utf-8"))
+        hasher.update(b"\n")
+        with open(p, "rb") as f:
+            hasher.update(f.read())
+
+    return hasher.hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Compute SHA1 hash of templates/ directory content + values.yaml for a Helm chart."
+    )
+    parser.add_argument(
+        "chart_dir",
+        type=Path,
+        help="Path to the Helm chart directory.",
+    )
+    parser.add_argument(
+        "-l",
+        "--length",
+        type=int,
+        default=8,
+        help="Length of hash output (default: 8 characters, use 0 or 40 for full SHA1).",
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        type=str,
+        help="Base version to prepend, formatting output as '<version>+<hash>' (e.g. '0.0.1').",
+    )
+    parser.add_argument(
+        "-p",
+        "--prefix",
+        type=str,
+        help="Prefix string to prepend to hash output.",
+    )
+
+    args = parser.parse_args()
+
+    if not args.chart_dir.is_dir():
+        print(f"Error: Directory not found: {args.chart_dir}", file=sys.stderr)
+        sys.exit(1)
+
+    sha1_hex = compute_chart_hash(args.chart_dir)
+
+    if args.length > 0:
+        hash_str = sha1_hex[: args.length]
+    else:
+        hash_str = sha1_hex
+
+    prefix = args.prefix or ""
+    if args.version:
+        prefix = f"{args.version}+"
+
+    print(f"{prefix}{hash_str}")
+
+
+if __name__ == "__main__":
+    main()
