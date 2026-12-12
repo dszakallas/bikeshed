@@ -13,19 +13,19 @@
   # different nixpkgs revision (`fetchNpmDeps` may hash the same lockfile
   # differently). Update together with `rev` and `hash` below; the upstream
   # value lives in nix/npm-deps.hash.
-  npmDepsHash ? "sha256-vrmauZ6dprc1M88FePLIvVT6FhgnmS9HjHGzPcCypyk=",
+  npmDepsHash ? "sha256-znQvp65LRbkSW/Y30142JYhs/6YUxlmUittAKI/a9Gw=",
 }:
 
 buildNpmPackage rec {
   pname = "paseo";
-  version = "0.18.2";
+  version = "0.21.1";
 
   src = lib.cleanSourceWith {
     src = fetchFromGitHub {
       owner = "getpaseo";
       repo = "paseo";
-      rev = "7762ce06398a365a31befd507da9319d0175b6b6";
-      hash = "sha256-hVS7jexuSbCUu14S4gOoHvelY4o5HTcKkiaP01SVemY=";
+      rev = "cfdc734f2bf8a4468138ed1ac9d90510ab872b80";
+      hash = "sha256-Cm/ZcsHvMEnJLBOz0CMY3e4I87odjjBEFo8KctQZBqM=";
     };
     filter =
       path: type:
@@ -56,7 +56,14 @@ buildNpmPackage rec {
       # daemon's trace script copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Exclude test fixtures and debug files
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/desktop/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -92,13 +99,22 @@ buildNpmPackage rec {
   buildPhase = ''
     runHook preBuild
 
-    # Rebuild only node-pty (native addon for terminal emulation). The sherpa
-    # speech runtime ships prebuilt platform packages and is copied into the
-    # daemon closure by scripts/trace-daemon.mjs.
-    npm rebuild node-pty
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
+
+    # Rebuild only node-pty (native addon for terminal emulation) in parallel
+    # with the workspace TypeScript build. The sherpa speech runtime ships
+    # prebuilt platform packages and is copied into the daemon closure by
+    # scripts/trace-daemon.mjs.
+    npm rebuild node-pty &
+    pty_pid=$!
 
     # Build all server packages in dependency order (defined in package.json)
     npm run build:server
+    wait "$pty_pid"
     npm run build:daemon-web-ui
 
     runHook postBuild
