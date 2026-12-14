@@ -60,8 +60,10 @@ Each instance under `bikeshed.agents.harnesses` configures a distinct agent tool
 | `wrapper.initExtra` | string | `""` | Shell commands run before launching the target executable. |
 | `wrapper.args` | list of strings | `[]` | Default arguments appended to executable invocations. |
 | `mcp.servers` | attrs of mcpServer | `{}` | Generic MCP server definitions. |
-| `mcp.strategy` | `"merge"` or `"replace"` | `"merge"` | Merge strategy for top-level MCP keys. |
+| `mcp.strategy` | `"merge"` or `"replace"` | `"merge"` | Merge strategy for the MCP collection. |
 | `mcp.target` | path or null | harness default | Target configuration file relative to `$HOME`. |
+| `mcp.format` | `"json"`, `"toml"`, or null | harness default | File format of the MCP configuration file. |
+| `mcp.mergeKey` | string or null | harness default | Selector for the MCP collection (e.g. `.mcpServers`). |
 | `settings.target` | path or null | harness default | Target configuration file for settings entries. |
 | `settings.entries` | attrs of settingEntry | `{}` | Dotted-path values patched into the configuration file. |
 
@@ -78,6 +80,7 @@ The following agent harnesses are defined in `lib/agents/harnesses`:
 | `gemini` | [gemini.nix](harnesses/gemini.nix) | Yes | `.gemini` | `.gemini/settings.json` |
 | `opencode` | [opencode.nix](harnesses/opencode.nix) | Yes | `.config/opencode` | `.config/opencode/opencode.json` |
 | `pi` | [pi.nix](harnesses/pi.nix) | Yes | `.pi/agent` | `.pi/agent/mcp.json` |
+| `vibe` | [vibe.nix](harnesses/vibe.nix) | Yes | `.vibe` | `.vibe/config.toml` |
 | `vscode` | [vscode.nix](harnesses/vscode.nix) | No (project-only) | — | `.vscode/mcp.json` |
 
 ### Home-Manager configuration example
@@ -375,7 +378,7 @@ The `ctx.lib.agents` attribute set exports the following functions and values:
 | --- | --- |
 | `harnesses` | Attribute set of all known harness definitions and their default settings. |
 | `homeHarnesses` | Harnesses supported for Home-Manager user configuration. |
-| `popularHarnesses` | Default list of popular agent harnesses configured across bikeshed. |
+| `popularHarnesses` | Default list of popular agent harnesses. |
 | `allHarnesses` | List of all supported agent harness identifiers. |
 | `memory` | Standard prompt memory fragments (audiences, tropes, coding workflow, machine use). |
 | `mcpServerType` | Submodule option type for an individual MCP server. |
