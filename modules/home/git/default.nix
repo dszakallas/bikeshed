@@ -178,6 +178,7 @@ in
                     + lib.optionalString (
                       rule.credential.username != null
                     ) "  username = ${escapeGitConfigValue rule.credential.username}\n"
+                    + lib.optionalString rule.credential.override "  helper = \"\"\n"
                     + lib.optionalString (
                       rule.credential.helper != null
                     ) "  helper = ${escapeGitConfigValue rule.credential.helper}\n"

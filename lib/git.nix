@@ -23,6 +23,14 @@ let
         default = null;
         description = "The credential helper. If null, no helper is set.";
       };
+      override = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to emit an empty `helper = ""` line before `helper` so git
+          ignores credential helpers defined earlier in the configuration.
+        '';
+      };
     };
   };
 
