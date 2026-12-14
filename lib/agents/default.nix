@@ -127,7 +127,7 @@ let
       entries = formattedEntries;
     } assembleSkillsText;
 
-  popularHarnesses = builtins.attrNames harnesses;
+  popularHarnesses = builtins.attrNames (removeAttrs harnesses [ "vibe" ]);
 
   harnessConfig = import ./harness-config.nix {
     inherit
@@ -147,7 +147,7 @@ let
 
   mkCodeboxImage = mkPaseoSandboxImage;
 
-  allHarnesses = popularHarnesses;
+  allHarnesses = builtins.attrNames harnesses;
 
   mcpServerType = lib.types.submodule {
     options = {

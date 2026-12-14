@@ -35,11 +35,12 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkJsonMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (homeConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
       target =
-        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcpTarget}";
+        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = {
@@ -47,7 +48,11 @@ rec {
     defaultUserDirectory = ".pi/agent";
     defaultMemoryFile = "AGENTS.md";
     defaultLinkSkills = true;
-    defaultMcpTarget = "mcp.json";
+    defaultMcp = {
+      target = "mcp.json";
+      format = "json";
+      mergeKey = ".mcpServers";
+    };
     defaultSettingsTarget = "settings.json";
     defaultWrapper = {
       enable = false;
@@ -64,6 +69,10 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".pi/skills";
-    defaultMcpTarget = ".pi/mcp.json";
+    defaultMcp = {
+      target = ".pi/mcp.json";
+      format = "json";
+      mergeKey = ".mcpServers";
+    };
   };
 }

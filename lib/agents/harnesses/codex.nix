@@ -45,12 +45,12 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkTomlMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (homeConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
       target =
-        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcpTarget}";
-      mcpKey = "mcp_servers";
+        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = {
@@ -58,7 +58,11 @@ rec {
     defaultUserDirectory = ".codex";
     defaultMemoryFile = "AGENTS.md";
     defaultLinkSkills = true;
-    defaultMcpTarget = "config.toml";
+    defaultMcp = {
+      target = "config.toml";
+      format = "toml";
+      mergeKey = ".mcp_servers";
+    };
     defaultSettingsTarget = "config.toml";
     defaultWrapper = {
       enable = false;
@@ -75,6 +79,10 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".codex/skills";
-    defaultMcpTarget = ".codex/config.toml";
+    defaultMcp = {
+      target = ".codex/config.toml";
+      format = "toml";
+      mergeKey = ".mcp_servers";
+    };
   };
 }

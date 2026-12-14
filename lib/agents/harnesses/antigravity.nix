@@ -26,11 +26,12 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkJsonMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (homeConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
       target =
-        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcpTarget}";
+        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = {
@@ -40,7 +41,11 @@ rec {
     defaultMemoryFile = "GEMINI.md";
     defaultLinkSkills = true;
     defaultSkillsDirectory = ".gemini/config/skills";
-    defaultMcpTarget = "mcp_config.json";
+    defaultMcp = {
+      target = "mcp_config.json";
+      format = "json";
+      mergeKey = ".mcpServers";
+    };
     defaultSettingsTarget = "settings.json";
     defaultWrapper = {
       enable = false;
@@ -57,6 +62,6 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".gemini/skills";
-    defaultMcpTarget = null;
+    defaultMcp = null;
   };
 }

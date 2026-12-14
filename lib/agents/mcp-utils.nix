@@ -68,34 +68,77 @@ rec {
       }
     ) unwrapped;
 
+  mkMergeScript =
+    {
+      pkgs,
+      target,
+      managed,
+      format ? if lib.hasSuffix ".toml" target then "toml" else "json",
+      mergeKey ? null,
+      strategy ? "merge",
+    }:
+    let
+      configMerge = pkgs.writeShellApplication {
+        name = "bikeshed-config-merge";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.yq-go
+        ];
+        text = builtins.readFile ./config-merge.sh;
+      };
+      ops =
+        if mergeKey != null then
+          [
+            {
+              inherit mergeKey strategy;
+              value = managed;
+            }
+          ]
+        else if strategy == "merge" then
+          lib.concatLists (
+            lib.mapAttrsToList (
+              key: byName:
+              lib.mapAttrsToList (name: spec: {
+                path = [
+                  key
+                  name
+                ];
+                value = spec;
+                strategy = "replace";
+              }) byName
+            ) managed
+          )
+        else
+          lib.mapAttrsToList (key: value: {
+            path = [ key ];
+            inherit value;
+            strategy = "replace";
+          }) managed;
+      opsJson = pkgs.writeText "mcp-ops.json" (builtins.toJSON ops);
+    in
+    ''
+      run ${lib.getExe configMerge} "${target}" ${opsJson} ${lib.escapeShellArg format}
+    '';
+
   mkJsonMergeScript =
     {
       pkgs,
       target,
       managed,
       strategy ? "merge",
+      mergeKey ? null,
     }:
-    let
-      jqFilter =
-        if strategy == "merge" then
-          ''.[0] as $e | .[1] as $m | $e + $m + ([$m | keys[] | select(($e[.] | type) == "object" and ($m[.] | type) == "object") | {key: ., value: ($e[.] + $m[.])}] | from_entries)''
-        else
-          ".[0] + .[1]";
-      mergeScript = pkgs.writeShellScript "mcp-json-merge" ''
-        set -eu
-        target="$1"
-        managed="$2"
-        mkdir -p "$(dirname "$target")"
-        [ -e "$target" ] || echo '{}' > "$target"
-        ${pkgs.jq}/bin/jq -s ${lib.escapeShellArg jqFilter} "$target" "$managed" > "$target.tmp"
-        mv "$target.tmp" "$target"
-        chmod 600 "$target"
-      '';
-      managedJson = pkgs.writeText "mcp-managed.json" (builtins.toJSON managed);
-    in
-    ''
-      run ${mergeScript} "${target}" ${managedJson}
-    '';
+    mkMergeScript {
+      inherit
+        pkgs
+        target
+        managed
+        strategy
+        mergeKey
+        ;
+      format = "json";
+    };
 
   mkTomlMergeScript =
     {
@@ -104,32 +147,16 @@ rec {
       managed,
       strategy ? "merge",
       mcpKey ? "mcp_servers",
+      mergeKey ? ".${mcpKey}",
     }:
-    let
-      yqFilter =
-        if strategy == "merge" then
-          ". as $item ireduce ({}; . * $item)"
-        else
-          "select(fileIndex == 0) as $orig | select(fileIndex == 1) as $managed | $orig * $managed | .${mcpKey} = $managed.${mcpKey}";
-      mergeScript = pkgs.writeShellScript "mcp-toml-merge" ''
-        set -eu
-        target="$1"
-        managed="$2"
-        mkdir -p "$(dirname "$target")"
-        managed_toml=$(mktemp)
-        trap 'rm -f "$managed_toml"' EXIT
-        ${pkgs.yq-go}/bin/yq -p json -o toml '.' "$managed" > "$managed_toml"
-        if [ -s "$target" ]; then
-          ${pkgs.yq-go}/bin/yq eval-all -p toml -o toml ${lib.escapeShellArg yqFilter} "$target" "$managed_toml" > "$target.tmp"
-          mv "$target.tmp" "$target"
-        else
-          cp "$managed_toml" "$target"
-        fi
-        chmod 600 "$target"
-      '';
-      managedJson = pkgs.writeText "mcp-managed.json" (builtins.toJSON managed);
-    in
-    ''
-      run ${mergeScript} "${target}" ${managedJson}
-    '';
+    mkMergeScript {
+      inherit
+        pkgs
+        target
+        managed
+        strategy
+        mergeKey
+        ;
+      format = "toml";
+    };
 }

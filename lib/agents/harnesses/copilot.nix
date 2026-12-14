@@ -54,18 +54,23 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkJsonMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (homeConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
       target =
-        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcpTarget}";
+        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = {
     defaultPackage = pkgs: pkgs.github-copilot-cli;
     defaultUserDirectory = ".copilot";
     defaultMemoryFile = "copilot-instructions.md";
-    defaultMcpTarget = "mcp-config.json";
+    defaultMcp = {
+      target = "mcp-config.json";
+      format = "json";
+      mergeKey = ".mcpServers";
+    };
     defaultSettingsTarget = "config.json";
     defaultWrapper = {
       enable = false;
@@ -82,6 +87,10 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".copilot/skills";
-    defaultMcpTarget = ".copilot/mcp-config.json";
+    defaultMcp = {
+      target = ".copilot/mcp-config.json";
+      format = "json";
+      mergeKey = ".mcpServers";
+    };
   };
 }

@@ -356,6 +356,7 @@ Field rules:
 | `"opencode"` | `mcp` | `type = "remote"` + `url` (HTTP/SSE); `type = "local"`: `command`, `environment` (stdio) |
 | `"codex"` | `mcp_servers` | `url` (HTTP/SSE), `http_headers` (headers); `command`, `args`, `env` (stdio) |
 | `"pi"` | `mcpServers` | `url` (HTTP/SSE); `command`, `args`, `env` (stdio); `type` removed |
+| `"vibe"` | `mcp_servers` (list) | `name`, `transport`, `url`, `auth.headers`; `command`, `args`, `env` |
 
 ### Configuration merge strategies
 

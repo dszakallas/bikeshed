@@ -208,13 +208,19 @@ while IFS= read -r name; do
 
   mcp_target=$(hq '.mcp.target // empty')
   if [ -n "$mcp_target" ] && [ "$(hq '(.mcp.servers // {}) | length')" != 0 ]; then
-    # `merge` replaces individual servers, `replace` the whole top-level key.
-    jq -c '(.mcp.servers // {}) as $s
-      | if (.mcp.strategy // "merge") == "merge"
-        then [$s | to_entries[] | .key as $k | .value | to_entries[] | {path: [$k, .key], value: .value, strategy: "replace"}]
-        else [$s | to_entries[] | {path: [.key], value: .value, strategy: "replace"}]
-        end' <<<"$h" >"$ops"
-    bikeshed-config-merge "$home_dir/$mcp_target" "$ops"
+    mcp_format=$(hq '.mcp.format // empty')
+    mcp_merge_key=$(hq '.mcp.mergeKey // empty')
+    if [ -n "$mcp_merge_key" ]; then
+      jq -c --arg mk "$mcp_merge_key" '[{mergeKey: $mk, value: (.mcp.servers // {}), strategy: (.mcp.strategy // "merge")}]' <<<"$h" >"$ops"
+    else
+      # Fallback when mergeKey is not set: `merge` replaces individual servers, `replace` the whole top-level key.
+      jq -c '(.mcp.servers // {}) as $s
+        | if (.mcp.strategy // "merge") == "merge"
+          then [$s | to_entries[] | .key as $k | .value | to_entries[] | {path: [$k, .key], value: .value, strategy: "replace"}]
+          else [$s | to_entries[] | {path: [.key], value: .value, strategy: "replace"}]
+          end' <<<"$h" >"$ops"
+    fi
+    bikeshed-config-merge "$home_dir/$mcp_target" "$ops" "$mcp_format"
   fi
 
   settings_target=$(hq '.settings.target // empty')

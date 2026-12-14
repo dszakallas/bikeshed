@@ -63,6 +63,17 @@ in
                 servers:
                   mcp_servers:
                     nope: { url: "https://nope.example" }
+            vibe:
+              enable: true
+              userDirectory: .vibe
+              mcp:
+                strategy: merge
+                target: .vibe/config.toml
+                format: toml
+                mergeKey: .mcp_servers[].name
+                servers:
+                  mcp_servers:
+                    - { name: one, transport: http, url: "https://one.example" }
         YAML
 
         cat > $CODEBOX_INIT_DIR/10-user.yaml <<YAML
@@ -103,8 +114,9 @@ in
         check-jsonschema --schemafile ${schema} $CODEBOX_INIT_DIR/10-user.yaml
 
         # pre-existing config written by the harness, and a stale link
-        mkdir -p $HOME/.config/opencode/skills
+        mkdir -p $HOME/.config/opencode/skills $HOME/.vibe
         echo '{"mcp":{"cli":{"type":"local"}},"theme":"dark"}' > $HOME/.config/opencode/opencode.json
+        printf 'active_model = "devstral"\n\n[[mcp_servers]]\nname = "cli"\ntransport = "stdio"\ncommand = "cli-mcp"\n\n[[mcp_servers]]\nname = "one"\ntransport = "http"\nurl = "https://stale.example"\n' > $HOME/.vibe/config.toml
         ln -s /nonexistent $HOME/.config/opencode/skills/stale
 
         # Both command names should work identically
@@ -128,12 +140,23 @@ in
           and .provider.acme == {options: {baseURL: "https://llm.example/v1", apiKey: "secret"}, npm: "acme-sdk"}' \
           $HOME/.config/opencode/opencode.json
 
+        yq -p toml -o json '.' $HOME/.vibe/config.toml | jq -e '.active_model == "devstral"
+          and (.mcp_servers | length == 2)
+          and (.mcp_servers | map(.name) == ["cli", "one"])
+          and (.mcp_servers[] | select(.name == "one") | .url == "https://one.example")'
+
         # TOML target
         mkdir -p $TMPDIR/t
         printf '[mcp_servers.old]\nurl = "https://old.example"\n' > $TMPDIR/t/config.toml
         echo '[{"path":["mcp_servers","new"],"value":{"url":"https://new.example"},"strategy":"replace"}]' > $TMPDIR/t/ops.json
         bikeshed-config-merge $TMPDIR/t/config.toml $TMPDIR/t/ops.json
         yq -p toml -o json -e '.mcp_servers.old != null and .mcp_servers.new != null' $TMPDIR/t/config.toml
+
+        # mergeKey with arbitrary property name and explicit format
+        printf '{"nested":{"items":[{"id":"keep","v":1},{"id":"upd","v":1}]}}' > $TMPDIR/t/custom.conf
+        echo '[{"mergeKey":".nested.items[].id","strategy":"merge","value":{"nested":{"items":[{"id":"upd","v":2},{"id":"add","v":3}]}}}]' > $TMPDIR/t/custom-ops.json
+        bikeshed-config-merge $TMPDIR/t/custom.conf $TMPDIR/t/custom-ops.json json
+        jq -e '.nested.items == [{"id":"keep","v":1},{"id":"upd","v":2},{"id":"add","v":3}]' $TMPDIR/t/custom.conf
 
         # Test running with explicit base_spec and overrides_dir arguments
         export HOME=$TMPDIR/home2

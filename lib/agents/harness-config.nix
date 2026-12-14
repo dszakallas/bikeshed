@@ -150,21 +150,41 @@ let
               default = "merge";
               description = ''
                 How MCP servers are combined with the existing config file:
-                "replace" overwrites the managed top-level keys (e.g. mcpServers)
-                wholesale, keeping sibling keys; "merge" additionally merges one level
-                deeper, so individual servers are added or replaced while servers we
-                don't manage are left untouched.
+                "replace" overwrites the collection at `mergeKey` wholesale, keeping
+                sibling keys; "merge" updates or adds individual managed servers
+                while leaving unmanaged servers untouched.
               '';
             };
             target = mkOption {
               type = types.nullOr types.str;
               default =
-                if (hc.defaultMcpTarget or null) != null then
-                  "${config.userDirectory}/${hc.defaultMcpTarget}"
+                if (hc.defaultMcp.target or null) != null then
+                  "${config.userDirectory}/${hc.defaultMcp.target}"
                 else
                   null;
               defaultText = lib.literalMD "the harness' default MCP config file";
               description = "Config file, relative to home, that MCP servers are merged into.";
+            };
+            format = mkOption {
+              type = types.nullOr (
+                types.enum [
+                  "json"
+                  "toml"
+                ]
+              );
+              default = hc.defaultMcp.format or null;
+              defaultText = lib.literalMD "the harness' default MCP config format";
+              description = "File format of the MCP config file (`json` or `toml`).";
+            };
+            mergeKey = mkOption {
+              type = types.nullOr types.str;
+              default = hc.defaultMcp.mergeKey or null;
+              defaultText = lib.literalMD "the harness' default MCP merge selector";
+              description = ''
+                Compact jq-style selector identifying the MCP server collection and
+                merge key (e.g. `.mcpServers` for a map keyed by server name, or
+                `.mcp_servers[].name` for an array of objects keyed by `.name`).
+              '';
             };
             servers = mkOption {
               type = mcpServersType;
@@ -272,9 +292,19 @@ let
   # Config merge operations for native-schema MCP servers: `replace` swaps each
   # top-level key (e.g. mcpServers) wholesale, `merge` replaces individual
   # servers so ones we don't manage stay.
+  # Config merge operations for native-schema MCP servers. When `mergeKey` is
+  # provided, emit a single selector-based op; otherwise fall back to replacing
+  # each top-level key (or individual subkeys on `merge`).
   mcpOps =
-    strategy: servers:
-    if strategy == "merge" then
+    strategy: mergeKey: servers:
+    if mergeKey != null then
+      [
+        {
+          inherit mergeKey strategy;
+          value = servers;
+        }
+      ]
+    else if strategy == "merge" then
       lib.concatLists (
         lib.mapAttrsToList (
           key: byName:
@@ -349,9 +379,14 @@ let
       mcp =
         if cfg.mcp.target != null && cfg.mcp.servers != { } then
           {
-            inherit (cfg.mcp) target strategy;
+            inherit (cfg.mcp)
+              target
+              format
+              mergeKey
+              strategy
+              ;
             servers = nativeServers;
-            ops = mcpOps cfg.mcp.strategy nativeServers;
+            ops = mcpOps cfg.mcp.strategy cfg.mcp.mergeKey nativeServers;
           }
         else
           null;
@@ -410,6 +445,8 @@ let
               inherit (h.mcp) strategy;
             }
             // lib.optionalAttrs (h.mcp.target != null) { inherit (h.mcp) target; }
+            // lib.optionalAttrs (h.mcp.format != null) { inherit (h.mcp) format; }
+            // lib.optionalAttrs (h.mcp.mergeKey != null) { inherit (h.mcp) mergeKey; }
             // lib.optionalAttrs (plan.mcp != null) { inherit (plan.mcp) servers; };
           }
           // lib.optionalAttrs (plan.binary != null) { binary = plan.binary; }

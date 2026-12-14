@@ -197,6 +197,15 @@
                     "type": ["string", "null"],
                     "description": "Config file relative to HOME into which MCP servers are merged."
                   },
+                  "format": {
+                    "type": ["string", "null"],
+                    "enum": ["json", "toml", null],
+                    "description": "File format of the MCP config file."
+                  },
+                  "mergeKey": {
+                    "type": ["string", "null"],
+                    "description": "Compact jq-style selector identifying the MCP server collection and merge key."
+                  },
                   "servers": {
                     "type": "object",
                     "description": "MCP server definitions in harness-native schema."

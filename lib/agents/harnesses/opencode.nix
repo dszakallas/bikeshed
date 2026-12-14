@@ -43,11 +43,12 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkJsonMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (homeConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
       target =
-        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcpTarget}";
+        if target != null then target else "${userDirectory}/${homeConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = {
@@ -55,7 +56,11 @@ rec {
     defaultUserDirectory = ".config/opencode";
     defaultMemoryFile = "AGENTS.md";
     defaultLinkSkills = true;
-    defaultMcpTarget = "opencode.json";
+    defaultMcp = {
+      target = "opencode.json";
+      format = "json";
+      mergeKey = ".mcp";
+    };
     defaultSettingsTarget = "opencode.json";
     defaultWrapper = {
       enable = false;
@@ -72,6 +77,10 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".opencode/skills";
-    defaultMcpTarget = "opencode.json";
+    defaultMcp = {
+      target = "opencode.json";
+      format = "json";
+      mergeKey = ".mcp";
+    };
   };
 }

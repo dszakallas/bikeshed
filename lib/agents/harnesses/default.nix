@@ -12,5 +12,6 @@ in
   gemini = callHarness ./gemini.nix;
   opencode = callHarness ./opencode.nix;
   pi = callHarness ./pi.nix;
+  vibe = callHarness ./vibe.nix;
   vscode = callHarness ./vscode.nix;
 }

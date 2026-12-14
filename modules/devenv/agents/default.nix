@@ -6,49 +6,40 @@ ctx:
   ...
 }:
 let
-  # Merge the managed JSON object into an existing config file, replacing the
-  # top-level keys we own (e.g. mcpServers) while preserving any sibling keys.
-  # `jq -s '.[0] + .[1]'` is a shallow merge: managed keys overwrite existing
-  # ones, keys present only in the existing file are kept.
-  mkMergeTask = description: path: managed: {
-    inherit description;
-    exec = ''
-      target="${path}"
-      mkdir -p "$(dirname "$target")"
-      [ -f "$target" ] || echo '{}' > "$target"
-      ${pkgs.jq}/bin/jq -s '.[0] + .[1]' "$target" - << 'EOF' > "$target.tmp"
-      ${builtins.toJSON managed}
-      EOF
-      mv "$target.tmp" "$target"
-      chmod 600 "$target"
-    '';
-    before = [ "devenv:enterShell" ];
-  };
-
-  mkMergeTomlTask = description: path: managed: {
-    inherit description;
-    exec = ''
-      target="${path}"
-      mkdir -p "$(dirname "$target")"
-      managed_toml=$(mktemp)
-      trap 'rm -f "$managed_toml"' EXIT
-      ${pkgs.yq-go}/bin/yq -p json -o toml '.' << 'EOF' > "$managed_toml"
-      ${builtins.toJSON managed}
-      EOF
-      if [ -s "$target" ]; then
-        ${pkgs.yq-go}/bin/yq eval-all -p toml -o toml \
-          'select(fileIndex == 0) as $orig | select(fileIndex == 1) as $managed | $orig * $managed | .mcp_servers = $managed.mcp_servers' \
-          "$target" "$managed_toml" > "$target.tmp"
-        mv "$target.tmp" "$target"
-      else
-        cp "$managed_toml" "$target"
-      fi
-      chmod 600 "$target"
-    '';
-    before = [ "devenv:enterShell" ];
-  };
-
   agentsLib = ctx.lib.agents;
+  configMerge = agentsLib.mkConfigMerge pkgs;
+
+  mkMergeTask =
+    description: path: managed:
+    {
+      format ? if lib.hasSuffix ".toml" path then "toml" else "json",
+      mergeKey ? null,
+    }:
+    let
+      ops =
+        if mergeKey != null then
+          [
+            {
+              inherit mergeKey;
+              strategy = "replace";
+              value = managed;
+            }
+          ]
+        else
+          lib.mapAttrsToList (key: value: {
+            path = [ key ];
+            inherit value;
+            strategy = "replace";
+          }) managed;
+      opsFile = pkgs.writeText "mcp-ops.json" (builtins.toJSON ops);
+    in
+    {
+      inherit description;
+      exec = ''
+        ${lib.getExe configMerge} "${path}" "${opsFile}" ${lib.escapeShellArg format}
+      '';
+      before = [ "devenv:enterShell" ];
+    };
 
   mcpServers = lib.mkOption {
     type = agentsLib.mcpServersType;
@@ -100,17 +91,15 @@ let
       description ? "${name} coding agent",
       defaultLinkSkills ? false,
       defaultSkillsDirectory ? ".${name}/skills",
-      defaultMcpTarget ? null,
-      format ? (
-        if lib.hasSuffix ".toml" (if defaultMcpTarget != null then defaultMcpTarget else "") then
-          "toml"
-        else
-          "json"
-      ),
+      defaultMcp ? null,
     }:
     let
       cfg = config.agents.${name};
-      taskFn = if format == "toml" then mkMergeTomlTask else mkMergeTask;
+      mcpTarget = defaultMcp.target or null;
+      mcpFormat =
+        defaultMcp.format
+          or (if lib.hasSuffix ".toml" (if mcpTarget != null then mcpTarget else "") then "toml" else "json");
+      mcpMergeKey = defaultMcp.mergeKey or null;
     in
     {
       options = {
@@ -136,9 +125,12 @@ let
       };
 
       task =
-        if defaultMcpTarget != null then
+        if mcpTarget != null then
           lib.mkIf (cfg.enable && cfg.mcp.enable) (
-            taskFn "Setup ${description}." "$DEVENV_ROOT/${defaultMcpTarget}" cfg.mcp.servers
+            mkMergeTask "Setup ${description}." "$DEVENV_ROOT/${mcpTarget}" cfg.mcp.servers {
+              format = mcpFormat;
+              mergeKey = mcpMergeKey;
+            }
           )
         else
           null;
@@ -189,9 +181,14 @@ in
   config = {
     tasks = {
       "mcp:setup" = lib.mkIf config.agents.mcp.enable (
-        mkMergeTask "Setup generic coding agent configuration." "$DEVENV_ROOT/.agents/mcp_config.json" {
-          mcpServers = config.agents.mcp.servers;
-        }
+        mkMergeTask "Setup generic coding agent configuration." "$DEVENV_ROOT/.agents/mcp_config.json"
+          {
+            mcpServers = config.agents.mcp.servers;
+          }
+          {
+            format = "json";
+            mergeKey = ".mcpServers";
+          }
       );
       "skills:setup" = lib.mkIf config.agents.skills.enable {
         description = "Setup agent skills for the project.";

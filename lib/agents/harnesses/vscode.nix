@@ -38,10 +38,12 @@ rec {
       servers,
       target ? null,
     }:
-    mcpUtils.mkJsonMergeScript {
+    mcpUtils.mkMergeScript {
       inherit pkgs strategy;
+      inherit (projectConfiguration.defaultMcp) format mergeKey;
       managed = mcpServers servers;
-      target = if target != null then target else "${userDirectory}/.vscode/mcp.json";
+      target =
+        if target != null then target else "${userDirectory}/${projectConfiguration.defaultMcp.target}";
     };
 
   homeConfiguration = null;
@@ -49,6 +51,10 @@ rec {
   projectConfiguration = {
     defaultLinkSkills = false;
     defaultSkillsDirectory = ".vscode/skills";
-    defaultMcpTarget = ".vscode/mcp.json";
+    defaultMcp = {
+      target = ".vscode/mcp.json";
+      format = "json";
+      mergeKey = ".servers";
+    };
   };
 }
