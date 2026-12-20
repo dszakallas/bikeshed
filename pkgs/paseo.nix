@@ -13,19 +13,19 @@
   # different nixpkgs revision (`fetchNpmDeps` may hash the same lockfile
   # differently). Update together with `rev` and `hash` below; the upstream
   # value lives in nix/npm-deps.hash.
-  npmDepsHash ? "sha256-znQvp65LRbkSW/Y30142JYhs/6YUxlmUittAKI/a9Gw=",
+  npmDepsHash ? "sha256-JOEoMW6VayAoxThxduuFx8QGENZXr2E+t8FLzYF2kP8=",
 }:
 
 buildNpmPackage rec {
   pname = "paseo";
-  version = "0.21.1";
+  version = "0.22.1";
 
   src = lib.cleanSourceWith {
     src = fetchFromGitHub {
       owner = "getpaseo";
       repo = "paseo";
-      rev = "cfdc734f2bf8a4468138ed1ac9d90510ab872b80";
-      hash = "sha256-Cm/ZcsHvMEnJLBOz0CMY3e4I87odjjBEFo8KctQZBqM=";
+      rev = "81466668f3492d29ab4586eb1f91632fa9b889f5";
+      hash = "sha256-PLX9WQfbv/eHLNPhW3JQxXxx2vWToUECR4pf4+naEQk=";
     };
     filter =
       path: type:

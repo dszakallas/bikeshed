@@ -13,12 +13,12 @@
 }:
 mkSkill {
   name = "paseo-skills";
-  version = "2026-12-11";
+  version = "0.22.1";
   src = fetchFromGitHub {
     owner = "getpaseo";
     repo = "paseo";
-    rev = "cfdc734f2bf8a4468138ed1ac9d90510ab872b80";
-    hash = "sha256-Cm/ZcsHvMEnJLBOz0CMY3e4I87odjjBEFo8KctQZBqM=";
+    rev = "81466668f3492d29ab4586eb1f91632fa9b889f5";
+    hash = "sha256-PLX9WQfbv/eHLNPhW3JQxXxx2vWToUECR4pf4+naEQk=";
   };
   inherit include exclude;
 }
